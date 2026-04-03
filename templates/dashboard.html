@@ -1,0 +1,349 @@
+{% extends "base.html" %}
+{% block title %}Dashboard – Mobi Enrichment{% endblock %}
+
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+  .dash-container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  .dash-header { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
+  .dash-header h1 { font-size: 20px; font-weight: 700; color: #1a1d21; }
+  .dash-header select {
+    padding: 6px 12px; font-size: 13px; border: 1px solid #d1d5db;
+    border-radius: 6px; background: #fff; cursor: pointer;
+  }
+  .dash-empty {
+    text-align: center; padding: 60px 20px; color: #9ca3af; font-size: 15px;
+  }
+  .dash-empty a { color: #2563eb; }
+
+  .dash-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
+  }
+  .dash-card {
+    background: #fff; border: 1px solid #e2e5ea; border-radius: 8px;
+    padding: 20px;
+  }
+  .dash-card h3 { font-size: 14px; font-weight: 600; color: #374151; margin: 0 0 14px; }
+  .dash-card.wide { grid-column: 1 / -1; }
+  .chart-wrap { position: relative; height: 260px; }
+  .chart-wrap-tall { position: relative; height: 320px; }
+
+  /* Summary chips */
+  .summary-row { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+  .summary-chip {
+    padding: 10px 16px; border-radius: 6px; border: 1px solid #e2e5ea;
+    background: #fff; min-width: 100px;
+  }
+  .summary-chip .val { font-size: 24px; font-weight: 700; color: #1a1d21; }
+  .summary-chip .lbl { font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.3px; font-weight: 600; }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="dash-container">
+  <div class="dash-header">
+    <h1>Dashboard</h1>
+    <select id="tab-select" onchange="loadStats()">
+      {% if tabs %}
+        {% for t in tabs %}
+        <option value="{{ t.id }}" {% if t.id == selected_tab %}selected{% endif %}>{{ t.filename }} ({{ t.rows }} rows)</option>
+        {% endfor %}
+      {% else %}
+        <option value="">No files loaded</option>
+      {% endif %}
+    </select>
+  </div>
+
+  {% if not tabs %}
+  <div class="dash-empty">
+    No files loaded. <a href="/">Open a file</a> first, then return here to view insights.
+  </div>
+  {% else %}
+
+  <div class="summary-row" id="summary-row"></div>
+
+  <div class="dash-grid">
+    <div class="dash-card">
+      <h3>Discovery Status</h3>
+      <div class="chart-wrap"><canvas id="chart-discovery"></canvas></div>
+    </div>
+    <div class="dash-card">
+      <h3>Enrichment Status</h3>
+      <div class="chart-wrap"><canvas id="chart-enrichment"></canvas></div>
+    </div>
+    <div class="dash-card">
+      <h3>Discovery Confidence</h3>
+      <div class="chart-wrap"><canvas id="chart-confidence"></canvas></div>
+    </div>
+    <div class="dash-card">
+      <h3>Discovery Sources</h3>
+      <div class="chart-wrap"><canvas id="chart-sources"></canvas></div>
+    </div>
+    <div class="dash-card wide">
+      <h3>Field-Level Enrichment</h3>
+      <div class="chart-wrap"><canvas id="chart-fields"></canvas></div>
+    </div>
+    <div class="dash-card wide">
+      <h3>Top Landing Page Domains</h3>
+      <div class="chart-wrap-tall"><canvas id="chart-domains"></canvas></div>
+    </div>
+    <div class="dash-card wide">
+      <h3>Data Completeness</h3>
+      <div class="chart-wrap"><canvas id="chart-completeness"></canvas></div>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if tabs %}
+<script>
+const STATUS_COLORS = {
+  // Discovery
+  already_sufficient: '#059669',
+  rerouted:     '#6366f1',
+  found:        '#10b981',
+  improved:     '#3b82f6',
+  confirmed:    '#9ca3af',
+  alternative:  '#eab308',
+  not_found:    '#f97316',
+  failed:       '#ef4444',
+  no_api_key:   '#d1d5db',
+  pending_review:'#a78bfa',
+  accepted_as_is:'#6ee7b7',
+  discarded:    '#e5e7eb',
+  not_run:      '#f3f4f6',
+  // Enrichment
+  enriched:     '#3b82f6',
+  updated:      '#f97316',
+  no_url:       '#d1d5db',
+  internal_url: '#fbbf24',
+  pdf_url:      '#fbbf24',
+  fetch_failed: '#ef4444',
+  not_on_page:  '#9ca3af',
+  low_similarity:'#f59e0b',
+  js_shell:     '#c4b5fd',
+  // Confidence
+  high:   '#10b981',
+  medium: '#f59e0b',
+  low:    '#ef4444',
+};
+
+const FIELD_COLORS = {
+  enriched:    '#3b82f6',
+  confirmed:   '#10b981',
+  updated:     '#f97316',
+  not_on_page: '#9ca3af',
+  not_run:     '#e5e7eb',
+};
+
+let charts = {};
+
+function destroyCharts() {
+  Object.values(charts).forEach(c => c.destroy());
+  charts = {};
+}
+
+async function loadStats() {
+  const tabId = document.getElementById('tab-select').value;
+  if (!tabId) return;
+
+  const resp = await fetch(`/api/stats/${tabId}`);
+  const stats = await resp.json();
+  if (stats.error) return;
+
+  destroyCharts();
+  renderSummary(stats);
+  renderDonut('chart-discovery', stats.discovery, 'Discovery');
+  renderDonut('chart-enrichment', stats.enrichment, 'Enrichment');
+  renderDonut('chart-confidence', stats.discovery_confidence, 'Confidence');
+  renderSourcesChart(stats.discovery_sources);
+  renderFieldChart(stats.field_stats);
+  renderDomainChart(stats.top_domains);
+  renderCompletenessChart(stats.completeness);
+}
+
+function renderSummary(stats) {
+  const el = document.getElementById('summary-row');
+  const total = stats.total_rows;
+  const discovered = total - (stats.discovery.not_run || 0) - (stats.discovery.no_api_key || 0);
+  const enriched = total - (stats.enrichment.not_run || 0);
+  const updated = (stats.enrichment.updated || 0) + (stats.enrichment.enriched || 0);
+  const hasUrl = stats.url_count != null ? stats.url_count : (total - (stats.enrichment.no_url || 0));
+  const improved = (stats.discovery.improved || 0) + (stats.discovery.found || 0) + (stats.discovery.rerouted || 0);
+  const pending = stats.discovery.pending_review || 0;
+  const discarded = stats.discovery.discarded || 0;
+  const manualEdits = stats.manually_edited_count || 0;
+
+  el.innerHTML = `
+    <div class="summary-chip"><div class="val">${total}</div><div class="lbl">Total rows</div></div>
+    <div class="summary-chip"><div class="val">${hasUrl}</div><div class="lbl">Have URL</div></div>
+    <div class="summary-chip"><div class="val" style="color:#0d9488;">${discovered}</div><div class="lbl">Discovered</div></div>
+    <div class="summary-chip"><div class="val" style="color:#3b82f6;">${improved}</div><div class="lbl">URL improved</div></div>
+    <div class="summary-chip"><div class="val" style="color:#6366f1;">${enriched}</div><div class="lbl">Enriched</div></div>
+    <div class="summary-chip"><div class="val" style="color:#f97316;">${updated}</div><div class="lbl">Changed</div></div>
+    ${pending > 0 ? `<div class="summary-chip"><div class="val" style="color:#7c3aed;">${pending}</div><div class="lbl">Pending review</div></div>` : ''}
+    ${discarded > 0 ? `<div class="summary-chip"><div class="val" style="color:#9ca3af;">${discarded}</div><div class="lbl">Discarded</div></div>` : ''}
+    ${manualEdits > 0 ? `<div class="summary-chip"><div class="val" style="color:#6d28d9;">${manualEdits}</div><div class="lbl">Manually edited</div></div>` : ''}
+  `;
+}
+
+function renderDonut(canvasId, data, label) {
+  const labels = Object.keys(data);
+  const values = Object.values(data);
+  const colors = labels.map(l => STATUS_COLORS[l] || '#6b7280');
+
+  charts[canvasId] = new Chart(document.getElementById(canvasId), {
+    type: 'doughnut',
+    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 1, borderColor: '#fff' }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 } } },
+      },
+    },
+  });
+}
+
+function renderFieldChart(fieldStats) {
+  const fields = Object.keys(fieldStats);
+  const shortNames = fields.map(f => f.replace('dct:', ''));
+  const statuses = ['enriched', 'confirmed', 'updated', 'not_on_page', 'not_run'];
+
+  const datasets = statuses.map(status => ({
+    label: status,
+    data: fields.map(f => fieldStats[f][status] || 0),
+    backgroundColor: FIELD_COLORS[status] || '#6b7280',
+  }));
+
+  charts['chart-fields'] = new Chart(document.getElementById('chart-fields'), {
+    type: 'bar',
+    data: { labels: shortNames, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      scales: {
+        x: { stacked: true },
+        y: { stacked: true, beginAtZero: true },
+      },
+      plugins: {
+        legend: { labels: { boxWidth: 12, font: { size: 11 } } },
+      },
+    },
+  });
+}
+
+function renderSourcesChart(sources) {
+  const el = document.getElementById('chart-sources');
+  if (!sources || !Object.keys(sources).length) {
+    el.parentElement.innerHTML = '<p style="color:#9ca3af;font-size:12px;text-align:center;padding-top:80px;">No discovery sources yet</p>';
+    return;
+  }
+  const sorted = Object.entries(sources).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const labels = sorted.map(([d]) => d);
+  const values = sorted.map(([, c]) => c);
+  const DOMAIN_COLORS = {
+    'data.overheid.nl': '#059669',
+    'open.overheid.nl': '#0d9488',
+    'rijksoverheid.nl': '#3b82f6',
+    'cbs.nl': '#6366f1',
+    'rivm.nl': '#8b5cf6',
+    'pbl.nl': '#ec4899',
+    'kim.nl': '#f59e0b',
+    'ndw.nu': '#f97316',
+  };
+  const colors = labels.map(d => DOMAIN_COLORS[d] || '#9ca3af');
+
+  charts['chart-sources'] = new Chart(el, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{ data: values, backgroundColor: colors, borderRadius: 3 }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      indexAxis: 'y',
+      scales: { x: { beginAtZero: true, ticks: { precision: 0 } } },
+      plugins: { legend: { display: false } },
+    },
+  });
+}
+
+function renderDomainChart(topDomains) {
+  if (!topDomains.length) return;
+  const labels = topDomains.map(d => d.domain);
+  const values = topDomains.map(d => d.count);
+
+  charts['chart-domains'] = new Chart(document.getElementById('chart-domains'), {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{ data: values, backgroundColor: '#3b82f6', borderRadius: 3 }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      indexAxis: 'y',
+      scales: { x: { beginAtZero: true } },
+      plugins: { legend: { display: false } },
+    },
+  });
+}
+
+function renderCompletenessChart(completeness) {
+  const el = document.getElementById('chart-completeness');
+  if (!completeness || !Object.keys(completeness).length) {
+    el.parentElement.innerHTML = '<p style="color:#9ca3af;font-size:12px;text-align:center;padding-top:80px;">No data</p>';
+    return;
+  }
+  const fieldLabels = {
+    'dct:title': 'Title',
+    'dct:description': 'Description',
+    'dct:publisher': 'Publisher',
+    'dct:issued': 'Issued',
+    'dcat:landingPage': 'Landing page',
+    'dcat:keyword': 'Keywords',
+    'custom:transportMode': 'Transport mode',
+    'custom:directorate': 'Directorate',
+    'custom:broadProsperityTheme': 'Broad prosperity theme',
+  };
+  const fields = Object.keys(completeness);
+  const labels = fields.map(f => fieldLabels[f] || f);
+  const filled = fields.map(f => completeness[f].filled);
+  const empty = fields.map(f => completeness[f].empty);
+
+  charts['chart-completeness'] = new Chart(el, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [
+        { label: 'Filled', data: filled, backgroundColor: '#10b981', borderRadius: 3 },
+        { label: 'Empty', data: empty, backgroundColor: '#e5e7eb', borderRadius: 3 },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      indexAxis: 'y',
+      scales: {
+        x: { stacked: true, beginAtZero: true },
+        y: { stacked: true },
+      },
+      plugins: {
+        legend: { labels: { boxWidth: 12, font: { size: 11 } } },
+        tooltip: {
+          callbacks: {
+            label: ctx => {
+              const total = filled[ctx.dataIndex] + empty[ctx.dataIndex];
+              const pct = total > 0 ? Math.round(ctx.raw / total * 100) : 0;
+              return `${ctx.dataset.label}: ${ctx.raw} (${pct}%)`;
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+loadStats();
+</script>
+{% endif %}
+{% endblock %}

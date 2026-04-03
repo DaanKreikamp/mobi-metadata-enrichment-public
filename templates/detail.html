@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}{{ entry['title'] or 'Entry' }} - Mobi Metadata{% endblock %}
+
+{% block content %}
+<div style="margin-bottom:1rem;">
+    <a href="/entries/{{ entry['collection'] }}" style="font-size:0.85rem;">&larr; Back to {{ entry['collection'] }}</a>
+</div>
+
+<div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:start; margin-bottom:1rem;">
+        <div>
+            <h1 style="font-size:1.3rem;">{{ entry['title'] or '(no title)' }}</h1>
+            <div class="meta-info" style="margin-top:0.5rem;">
+                <span>ID: {{ entry['custom_id'] or '-' }}</span>
+                <span>Collection: {{ entry['collection'] }}</span>
+                <span>UUID: {{ entry['id2'] or '-' }}</span>
+                <span>Created by: {{ entry['created_by'] or '-' }}</span>
+            </div>
+        </div>
+        <span class="badge badge-{{ entry['enrichment_status'] }}" style="font-size:0.85rem; padding:4px 12px;">
+            {{ entry['enrichment_status'] }}
+        </span>
+    </div>
+
+    {% if entry['description'] %}
+    <p style="font-size:0.9rem; color:#636e72; line-height:1.5; margin-bottom:1rem; max-height:120px; overflow-y:auto;">
+        {{ entry['description'] }}
+    </p>
+    {% endif %}
+
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:0.75rem; font-size:0.85rem;">
+        <div><strong>Publisher:</strong> {{ entry['publisher'] or '-' }}</div>
+        <div><strong>Type:</strong> {{ entry['entry_type'] or '-' }}</div>
+        <div><strong>Access:</strong> {{ entry['access_rights'] or '-' }}</div>
+        <div><strong>Periodicity:</strong> {{ entry['accrual_periodicity'] or '-' }}</div>
+        <div><strong>Spatial:</strong> {{ entry['spatial'] or '-' }}</div>
+        <div><strong>Issued:</strong> {{ entry['issued'] or '-' }}</div>
+        <div><strong>Modified:</strong> {{ entry['modified'] or '-' }}</div>
+        <div><strong>Contact:</strong> {{ entry['contact_point'] or '-' }}</div>
+    </div>
+
+    {% if entry['landing_page'] %}
+    <div style="margin-top:0.75rem; font-size:0.85rem;">
+        <strong>Landing Page:</strong>
+        {% if entry['landing_page'].startswith('http') %}
+        <a href="{{ entry['landing_page'] }}" target="_blank">{{ entry['landing_page'] }}</a>
+        {% else %}
+        {{ entry['landing_page'] }}
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% if entry['keywords'] %}
+    <div style="margin-top:0.75rem;">
+        <strong style="font-size:0.85rem;">Keywords:</strong>
+        {% for kw in json_loads(entry['keywords']) %}
+        <span style="background:#f1f2f6; padding:2px 8px; border-radius:3px; margin:2px; display:inline-block; font-size:0.8rem;">{{ kw }}</span>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    {% set tm = entry['transport_mode'] %}
+    {% set bpt = entry['broad_prosperity_theme'] %}
+    {% set dir = entry['directorate'] %}
+    {% set dep = entry['department'] %}
+    {% if tm or bpt or dir or dep %}
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:0.5rem; margin-top:0.75rem; font-size:0.85rem;">
+        {% if tm %}<div><strong>Transport Mode:</strong> {{ json_loads(tm) | join(', ') }}</div>{% endif %}
+        {% if bpt %}<div><strong>Prosperity Theme:</strong> {{ json_loads(bpt) | join(', ') }}</div>{% endif %}
+        {% if dir %}<div><strong>Directorate:</strong> {{ json_loads(dir) | join(', ') }}</div>{% endif %}
+        {% if dep %}<div><strong>Department:</strong> {{ json_loads(dep) | join(', ') }}</div>{% endif %}
+    </div>
+    {% endif %}
+</div>
+
+{% if logs %}
+<div class="card">
+    <h2 class="section-title" style="margin-top:0;">Enrichment Results</h2>
+    <p style="font-size:0.8rem; color:#636e72; margin-bottom:1rem;">
+        Source: {{ entry['enrichment_source'] or 'N/A' }}
+    </p>
+
+    <table class="field-table">
+        <thead>
+            <tr>
+                <th style="width:140px;">Field</th>
+                <th>Original Value</th>
+                <th>Official Value</th>
+                <th style="width:90px;">Status</th>
+                <th style="width:140px;">Action</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for log in logs %}
+            <tr id="log-{{ log['id'] }}">
+                <td><strong>{{ log['field'] }}</strong></td>
+                <td class="val">
+                    {% if log['original_value'] %}
+                    {{ log['original_value'] | truncate(200) }}
+                    {% else %}
+                    <span class="empty">(empty)</span>
+                    {% endif %}
+                </td>
+                <td class="val">
+                    {% if log['status'] == 'mismatch' and log['official_value'] %}
+                    <span style="color:#0984e3;">{{ log['official_value'] | truncate(200) }}</span>
+                    {% elif log['status'] == 'enriched' %}
+                    <span style="color:#00b894;">= filled from source</span>
+                    {% elif log['status'] == 'confirmed' %}
+                    <span style="color:#00b894;">= matches official</span>
+                    {% else %}
+                    <span class="empty">-</span>
+                    {% endif %}
+                </td>
+                <td><span class="badge badge-{{ log['status'] }}">{{ log['status'] }}</span></td>
+                <td>
+                    {% if log['status'] == 'mismatch' and log['official_value'] %}
+                        {% if log['accepted'] is none %}
+                        <div class="review-actions">
+                            <button class="btn btn-accept" onclick="review({{ log['id'] }}, true)">Accept</button>
+                            <button class="btn btn-reject" onclick="review({{ log['id'] }}, false)">Keep</button>
+                        </div>
+                        {% elif log['accepted'] == 1 %}
+                        <span style="color:#00b894; font-size:0.8rem; font-weight:600;">Accepted</span>
+                        {% else %}
+                        <span style="color:#636e72; font-size:0.8rem; font-weight:600;">Kept original</span>
+                        {% endif %}
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="card">
+    <p style="color:#636e72;">No enrichment data available for this entry.</p>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+function review(logId, accepted) {
+    const row = document.getElementById('log-' + logId);
+    const actionCell = row.querySelector('td:last-child');
+
+    fetch('/api/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ log_id: logId, accepted: accepted })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.ok) {
+            if (accepted) {
+                actionCell.innerHTML = '<span style="color:#00b894; font-size:0.8rem; font-weight:600;">Accepted</span>';
+            } else {
+                actionCell.innerHTML = '<span style="color:#636e72; font-size:0.8rem; font-weight:600;">Kept original</span>';
+            }
+        }
+    })
+    .catch(err => alert('Error: ' + err));
+}
+</script>
+{% endblock %}

@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ collection | capitalize }} - Mobi Metadata{% endblock %}
+
+{% block content %}
+<div class="toolbar">
+    <h1 style="font-size:1.4rem; text-transform:capitalize;">{{ collection }}</h1>
+    <span style="font-size:0.85rem; color:#636e72;">{{ total }} entries</span>
+</div>
+
+<div class="filters">
+    <a href="/entries/{{ collection }}" class="filter-btn {% if not status_filter %}active{% endif %}">
+        All <span class="count">{{ status_counts.values() | sum }}</span>
+    </a>
+    {% for status_key in ['enriched', 'confirmed', 'mismatch', 'not_found', 'original', 'reviewed'] %}
+    {% if status_counts.get(status_key) %}
+    <a href="/entries/{{ collection }}?status={{ status_key }}{% if search %}&search={{ search }}{% endif %}"
+       class="filter-btn {% if status_filter == status_key %}active{% endif %}">
+        {{ status_key | replace('_', ' ') | capitalize }}
+        <span class="count">{{ status_counts[status_key] }}</span>
+    </a>
+    {% endif %}
+    {% endfor %}
+
+    <form action="/entries/{{ collection }}" method="get" style="margin-left:auto;">
+        {% if status_filter %}<input type="hidden" name="status" value="{{ status_filter }}">{% endif %}
+        <input type="text" name="search" value="{{ search }}" placeholder="Search title, description..."
+               class="search-box">
+    </form>
+</div>
+
+<div class="card" style="overflow-x:auto;">
+    <table>
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Title</th>
+                <th>Publisher</th>
+                <th>Status</th>
+                <th>Source</th>
+                <th>Landing Page</th>
+                <th>Keywords</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for entry in entries %}
+            <tr>
+                <td>{{ entry['custom_id'] or '' }}</td>
+                <td style="max-width:300px;">
+                    <a href="/entry/{{ entry['id'] }}">{{ entry['title'] or '(no title)' }}</a>
+                </td>
+                <td class="truncate" style="max-width:180px;">{{ entry['publisher'] or '' }}</td>
+                <td><span class="badge badge-{{ entry['enrichment_status'] }}">{{ entry['enrichment_status'] }}</span></td>
+                <td style="font-size:0.78rem; color:#636e72;">{{ entry['enrichment_source'] or '' }}</td>
+                <td class="truncate" style="max-width:200px;">
+                    {% if entry['landing_page'] and entry['landing_page'].startswith('http') %}
+                    <a href="{{ entry['landing_page'] }}" target="_blank" title="{{ entry['landing_page'] }}">{{ entry['landing_page'] | truncate(40) }}</a>
+                    {% else %}
+                    {{ entry['landing_page'] or '' }}
+                    {% endif %}
+                </td>
+                <td style="max-width:200px; font-size:0.78rem;">
+                    {% if entry['keywords'] %}
+                        {% for kw in json_loads(entry['keywords']) %}
+                        <span style="background:#f1f2f6; padding:1px 6px; border-radius:3px; margin:1px; display:inline-block;">{{ kw }}</span>
+                        {% endfor %}
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% if total_pages > 1 %}
+<div class="pagination">
+    {% if page > 1 %}
+    <a href="/entries/{{ collection }}?page={{ page-1 }}{% if status_filter %}&status={{ status_filter }}{% endif %}{% if search %}&search={{ search }}{% endif %}">&laquo; Prev</a>
+    {% endif %}
+    {% for p in range(1, total_pages + 1) %}
+        {% if p == page %}
+        <span class="current">{{ p }}</span>
+        {% elif p <= 3 or p >= total_pages - 2 or (p >= page - 2 and p <= page + 2) %}
+        <a href="/entries/{{ collection }}?page={{ p }}{% if status_filter %}&status={{ status_filter }}{% endif %}{% if search %}&search={{ search }}{% endif %}">{{ p }}</a>
+        {% elif p == 4 or p == total_pages - 3 %}
+        <span>&hellip;</span>
+        {% endif %}
+    {% endfor %}
+    {% if page < total_pages %}
+    <a href="/entries/{{ collection }}?page={{ page+1 }}{% if status_filter %}&status={{ status_filter }}{% endif %}{% if search %}&search={{ search }}{% endif %}">Next &raquo;</a>
+    {% endif %}
+</div>
+{% endif %}
+{% endblock %}

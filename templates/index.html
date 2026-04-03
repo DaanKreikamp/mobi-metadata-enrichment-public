@@ -1,0 +1,255 @@
+{% extends "base.html" %}
+{% block title %}Open File - Mobi Enrichment{% endblock %}
+
+{% block body %}
+<div class="container" style="max-width:800px;">
+    <h1 style="font-size:22px; margin-bottom:24px;">Open a file to enrich</h1>
+
+    <!-- Upload -->
+    <div class="card">
+        <h2>Upload File</h2>
+        <form action="/open" method="post" enctype="multipart/form-data" id="upload-form">
+            <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
+                <p style="font-size:15px; font-weight:500; margin-bottom:6px;">Drop a file here or click to browse</p>
+                <p style="font-size:12px;">Supports CSV, JSON, and Excel (.xlsx)</p>
+                <input type="file" name="file" id="file-input" accept=".csv,.json,.xlsx">
+            </div>
+        </form>
+    </div>
+
+    <!-- Paste Text -->
+    <div class="card">
+        <h2>Paste Text</h2>
+        <textarea id="paste-input" rows="6" placeholder="Paste CSV (with headers) or a JSON array here…" style="width:100%; box-sizing:border-box; font-family:monospace; font-size:12px; padding:8px; border:1px solid #d1d5db; border-radius:4px; resize:vertical;"></textarea>
+        <div id="paste-info" style="font-size:12px; color:#6b7280; margin-top:6px; min-height:18px;"></div>
+        <div id="paste-preview" style="overflow-x:auto; margin-top:8px; font-size:12px;"></div>
+        <button id="paste-open-btn" onclick="openPastedData()" disabled style="margin-top:10px; padding:6px 16px; background:#16a34a; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:13px; opacity:0.4;">Open</button>
+    </div>
+
+    <!-- Existing input files -->
+    {% if input_files %}
+    <div class="card">
+        <h2>Input Files</h2>
+        <ul class="file-list">
+            {% for f in input_files %}
+            <li onclick="openFile('{{ f }}')">
+                <span class="file-icon">
+                    {% if f.suffix == '.json' %}{ }{% elif f.suffix == '.xlsx' %}&#x1f4ca;{% else %}&#x1f4c4;{% endif %}
+                </span>
+                <div>
+                    <div class="file-name">{{ f.name }}</div>
+                    <div class="file-meta">{{ f.suffix.upper()[1:] }} &middot; {{ (f.stat().st_size / 1024) | round(1) }} KB</div>
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    <!-- Saved sessions (autosave) -->
+    {% if saved_sessions %}
+    <div class="card">
+        <h2>Saved Sessions</h2>
+        <ul class="file-list">
+            {% for s in saved_sessions %}
+            <li onclick="openFile('{{ s.path }}')">
+                <span class="file-icon" style="color:#6366f1;">&#x1f4be;</span>
+                <div>
+                    <div class="file-name">{{ s.name }}</div>
+                    <div class="file-meta">Autosave &middot; {{ s.mtime }} &middot; {{ s.size_kb }} KB{% if s.flag_count %} &middot; <span style="color:#059669;">{{ s.flag_count }} flagged</span>{% endif %}</div>
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    <!-- Open tabs -->
+    {% if tabs %}
+    <div class="card">
+        <h2>Currently Open</h2>
+        <div class="tabs-open">
+            {% for tab in tabs %}
+            <a href="/sheet?tab={{ tab.id }}" class="tab-chip">
+                {{ tab.filename }} ({{ tab.rows }} rows)
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<form id="open-form" action="/open" method="post" style="display:none;">
+    <input type="hidden" name="filepath" id="open-filepath">
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function openFile(path) {
+    document.getElementById('open-filepath').value = path;
+    document.getElementById('open-form').submit();
+}
+
+// ── Paste Text ────────────────────────────────────────────────
+let _pasteRows = [], _pasteMapping = [];
+
+const pasteInput = document.getElementById('paste-input');
+let _pasteDebounce;
+pasteInput.addEventListener('input', () => {
+    clearTimeout(_pasteDebounce);
+    _pasteDebounce = setTimeout(() => parsePasteIndex(pasteInput.value), 300);
+});
+
+function parsePasteIndex(text) {
+    const infoEl = document.getElementById('paste-info');
+    const previewEl = document.getElementById('paste-preview');
+    const btn = document.getElementById('paste-open-btn');
+    text = text.trim();
+    _pasteRows = []; _pasteMapping = [];
+    if (!text) { infoEl.innerHTML = ''; previewEl.innerHTML = ''; btn.disabled = true; btn.style.opacity = '0.4'; return; }
+
+    // JSON path
+    if (text.startsWith('[') || text.startsWith('{')) {
+        try {
+            let parsed = JSON.parse(text);
+            if (!Array.isArray(parsed)) parsed = [parsed];
+            if (parsed.length === 0) { infoEl.innerHTML = 'Empty JSON array.'; previewEl.innerHTML = ''; btn.disabled = true; btn.style.opacity = '0.4'; return; }
+            _pasteRows = parsed;
+            _pasteMapping = null; // rows are already objects
+            _renderPastePreviewObjects(parsed);
+            infoEl.innerHTML = `${parsed.length} row${parsed.length !== 1 ? 's' : ''} (JSON)`;
+            btn.disabled = false; btn.style.opacity = '1';
+        } catch(e) {
+            infoEl.innerHTML = `<span style="color:#dc2626;">Invalid JSON: ${e.message}</span>`;
+            previewEl.innerHTML = ''; btn.disabled = true; btn.style.opacity = '0.4';
+        }
+        return;
+    }
+
+    // CSV / TSV path
+    const lines = text.split(/\r?\n/).filter(l => l.length > 0);
+    const tabCount = (lines[0].match(/\t/g) || []).length;
+    const commaCount = (lines[0].match(/,/g) || []).length;
+    const delim = (tabCount >= 1 && tabCount >= commaCount) ? '\t' : ',';
+
+    const splitRow = delim === '\t'
+        ? line => line.split('\t')
+        : line => {
+            const cells = []; let cur = '', inQ = false;
+            for (let i = 0; i < line.length; i++) {
+                const ch = line[i];
+                if (inQ) {
+                    if (ch === '"' && line[i+1] === '"') { cur += '"'; i++; }
+                    else if (ch === '"') { inQ = false; }
+                    else { cur += ch; }
+                } else {
+                    if (ch === '"') { inQ = true; }
+                    else if (ch === ',') { cells.push(cur); cur = ''; }
+                    else { cur += ch; }
+                }
+            }
+            cells.push(cur);
+            return cells;
+        };
+
+    const allRows = lines.map(splitRow);
+    if (allRows.length === 0) { infoEl.innerHTML = ''; previewEl.innerHTML = ''; btn.disabled = true; btn.style.opacity = '0.4'; return; }
+
+    // Header detection: if first row values look like column names (not numeric, not very long)
+    const firstRow = allRows[0];
+    const looksLikeHeaders = firstRow.every(c => {
+        const t = c.trim();
+        return t.length > 0 && t.length < 60 && isNaN(Number(t));
+    });
+
+    let dataRows;
+    if (looksLikeHeaders && allRows.length > 1) {
+        _pasteMapping = firstRow.map(c => c.trim() || null);
+        dataRows = allRows.slice(1);
+    } else {
+        _pasteMapping = firstRow.map((_, i) => `col_${i}`);
+        dataRows = allRows;
+    }
+
+    const colCount = _pasteMapping.length;
+    dataRows = dataRows.map(r => {
+        if (r.length < colCount) return [...r, ...Array(colCount - r.length).fill('')];
+        if (r.length > colCount) return r.slice(0, colCount);
+        return r;
+    });
+
+    // Convert to objects
+    _pasteRows = dataRows.map(r => {
+        const obj = {};
+        _pasteMapping.forEach((col, i) => { if (col) obj[col] = r[i] || null; });
+        return obj;
+    });
+    _pasteMapping = null; // already objects now
+
+    _renderPastePreviewObjects(_pasteRows);
+    const hasHeaders = looksLikeHeaders && allRows.length > 1;
+    infoEl.innerHTML = `${_pasteRows.length} row${_pasteRows.length !== 1 ? 's' : ''} (${delim === '\t' ? 'TSV' : 'CSV'}${hasHeaders ? ', headers detected' : ', no headers'})`;
+    btn.disabled = false; btn.style.opacity = '1';
+}
+
+function _renderPastePreviewObjects(rows) {
+    const previewEl = document.getElementById('paste-preview');
+    if (rows.length === 0) { previewEl.innerHTML = ''; return; }
+    const cols = Object.keys(rows[0]);
+    const maxRows = Math.min(rows.length, 5);
+    let html = '<table style="border-collapse:collapse; white-space:nowrap;"><thead><tr>';
+    cols.forEach(c => { html += `<th style="padding:2px 8px; background:#f3f4f6; border:1px solid #e5e7eb; font-weight:600;">${c.replace(/</g,'&lt;')}</th>`; });
+    html += '</tr></thead><tbody>';
+    for (let r = 0; r < maxRows; r++) {
+        html += '<tr>';
+        cols.forEach(c => {
+            const val = (rows[r][c] || '');
+            const disp = String(val).length > 40 ? String(val).substring(0, 40) + '…' : String(val);
+            html += `<td style="padding:2px 8px; border:1px solid #e5e7eb;">${disp.replace(/</g,'&lt;')}</td>`;
+        });
+        html += '</tr>';
+    }
+    if (rows.length > maxRows) html += `<tr><td colspan="${cols.length}" style="padding:2px 8px; color:#9ca3af; border:1px solid #e5e7eb;">… ${rows.length - maxRows} more rows</td></tr>`;
+    html += '</tbody></table>';
+    previewEl.innerHTML = html;
+}
+
+async function openPastedData() {
+    if (!_pasteRows.length) return;
+    const btn = document.getElementById('paste-open-btn');
+    btn.disabled = true; btn.textContent = 'Opening…';
+    try {
+        const res = await fetch('/open/paste', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({rows: _pasteRows, filename: 'pasted_data.csv'})
+        });
+        const data = await res.json();
+        if (data.redirect) { window.location.href = data.redirect; }
+        else { alert(data.error || 'Unknown error'); btn.disabled = false; btn.textContent = 'Open'; }
+    } catch(e) {
+        alert('Request failed: ' + e.message);
+        btn.disabled = false; btn.textContent = 'Open';
+    }
+}
+
+// ── File drag & drop ──────────────────────────────────────────
+const dropZone = document.getElementById('drop-zone');
+const fileInput = document.getElementById('file-input');
+
+['dragenter','dragover'].forEach(ev => {
+    dropZone.addEventListener(ev, e => { e.preventDefault(); dropZone.classList.add('dragover'); });
+});
+['dragleave','drop'].forEach(ev => {
+    dropZone.addEventListener(ev, e => { e.preventDefault(); dropZone.classList.remove('dragover'); });
+});
+dropZone.addEventListener('drop', e => {
+    fileInput.files = e.dataTransfer.files;
+    document.getElementById('upload-form').submit();
+});
+fileInput.addEventListener('change', () => {
+    if (fileInput.files.length) document.getElementById('upload-form').submit();
+});
+</script>
+{% endblock %}
